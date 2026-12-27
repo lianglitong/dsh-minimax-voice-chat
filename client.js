@@ -1558,12 +1558,18 @@ window.__ModuleLoader__.load({
         savedNotice ? h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-business-primary)' } }, tt('settings.saved') + '：' + saved) : null,
         h('div', { style: S.settingsNote }, tt('settings.defaultHint') + ' ' + tt('settings.appOnly')),
         h('div', { style: { borderTop: '0.5px solid var(--dsw-alias-border-l1)', paddingTop: '10px', fontWeight: 600 } }, tt('settings.wakeTitle')),
-        h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
           h('input', {
-            type: 'checkbox', checked: wakeEnabled,
+            id: 'minimax-voice-chat-wake-enabled', type: 'checkbox', checked: wakeEnabled,
+            style: { cursor: 'pointer' },
             onChange: (event) => { setWakeEnabled(event.target.checked); setWakeError(''); setWakeSavedNotice(false) },
           }),
-          tt('settings.wakeEnable'),
+          // Only the checkbox text is a label, so clicking empty row space does not
+          // accidentally toggle standby.
+          h('label', {
+            htmlFor: 'minimax-voice-chat-wake-enabled',
+            style: { cursor: 'pointer', userSelect: 'none' },
+          }, tt('settings.wakeEnable')),
         ),
         h('div', { style: S.settingsRow },
           h('label', { htmlFor: 'minimax-voice-chat-wake-words', style: { color: 'var(--dsw-alias-label-secondary)' } }, tt('settings.wakeWords')),

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "MiniMax continuous voice chat",
-    "description": "Start continuous voice chat with a shortcut: it records automatically, sends after a pause, reads the finished reply through the configured Read aloud provider (currently MiniMax 少女), and resumes listening when playback ends. The default shortcut is Shift+Z; record or type another combination in this plugin's Shortcut settings. It reuses the configured DSH speech recognition and read-aloud providers, whose billing rules apply."
+    "description": "Start continuous voice chat with a shortcut or a wake word: it records automatically, sends after a pause, reads the finished reply through the configured Read aloud provider (currently MiniMax 少女), resumes listening when playback ends, accepts spoken interjections while the reply is generated, and lets you interrupt by speaking during playback. The default shortcut is Shift+Z. Standby wake words default to 贾维斯 and 大肥鱼 and can be changed in the Wake word section of this plugin's details. It reuses the configured DSH speech recognition and read-aloud providers, whose billing rules apply."
   }
 }

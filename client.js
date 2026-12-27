@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({
       'dock.hintSwitchPrefix': '按',
       'dock.hintSwitchSuffix': '可随时停止',
       'dock.idleHint': '开始连续语音对话',
+      'dock.wakeListening': '待机唤醒中：叫',
+      'dock.wakeSuffix': '就能开始连续对话',
       'phase.starting': '正在打开麦克风…',
       'phase.listening': '正在聆听…说完停顿一下就会自动发送',
       'phase.transcribing': '正在识别…',
@@ -39,6 +41,7 @@ window.__ModuleLoader__.load({
       'msg.readFailed': '朗读回复失败',
       'msg.failed': '语音对话出错',
       'msg.audioUnsupported': '当前环境不支持音频播放。',
+      'msg.wakeFailed': '待机唤醒检测失败',
       'settings.title': '连续语音对话 · 快捷键',
       'settings.desc': '按快捷键开始或停止连续语音对话。开始后会自动录音，停顿约 1.5 秒后自动发送；回复完成后用内置朗读（当前 MiniMax 少女音色）朗读，读完自动继续听。',
       'settings.shortcut': '快捷键',
@@ -50,6 +53,14 @@ window.__ModuleLoader__.load({
       'settings.invalid': '快捷键格式无效。请使用“修饰键 + 按键”的写法，例如 Shift+Z 或 Ctrl+Shift+V。',
       'settings.defaultHint': '默认是 Shift+Z，也可以直接输入，例如 Ctrl+Shift+V。',
       'settings.appOnly': '快捷键只在 DSH 窗口获得焦点时生效；当输入框里正在输入文字时，不会抢走你打的字。',
+      'settings.wakeTitle': '待机唤醒',
+      'settings.wakeEnable': '开启待机唤醒',
+      'settings.wakeWords': '唤醒词',
+      'settings.wakeWordsHint': '用逗号或顿号分隔，默认是：贾维斯，大肥鱼。',
+      'settings.wakeSave': '保存唤醒设置',
+      'settings.wakeSaved': '待机唤醒设置已保存',
+      'settings.wakeInvalid': '至少要填一个唤醒词。',
+      'settings.wakePrivacy': '开启后，当前会话页面会一直开着麦克风待命；只有你说话时才把短录音发给当前听写提供方（现在是 MiniMax）做唤醒词检测，会消耗额度。关闭开关即释放麦克风。也可以继续说唤醒词加指令，例如“贾维斯，帮我查一下天气”。',
     }
 
     const en = {
@@ -59,6 +70,8 @@ window.__ModuleLoader__.load({
       'dock.hintSwitchPrefix': 'Press',
       'dock.hintSwitchSuffix': 'to stop',
       'dock.idleHint': 'Start continuous voice chat',
+      'dock.wakeListening': 'Wake word standby: say',
+      'dock.wakeSuffix': 'to start continuous voice chat',
       'phase.starting': 'Opening the microphone…',
       'phase.listening': 'Listening… a pause sends your message',
       'phase.transcribing': 'Transcribing…',
@@ -78,6 +91,7 @@ window.__ModuleLoader__.load({
       'msg.readFailed': 'Reading the reply aloud failed',
       'msg.failed': 'Voice chat failed',
       'msg.audioUnsupported': 'Audio playback is not supported in this environment.',
+      'msg.wakeFailed': 'Wake word detection failed',
       'settings.title': 'Continuous voice chat · Shortcut',
       'settings.desc': 'Press the shortcut to start or stop continuous voice chat. It records automatically, sends after a pause of about 1.5 seconds, reads the finished reply through the built-in Read aloud provider (currently MiniMax 少女), and resumes listening when playback ends.',
       'settings.shortcut': 'Shortcut',
@@ -89,6 +103,14 @@ window.__ModuleLoader__.load({
       'settings.invalid': 'Invalid shortcut. Use modifiers plus a key, such as Shift+Z or Ctrl+Shift+V.',
       'settings.defaultHint': 'The default is Shift+Z. You can also type a shortcut such as Ctrl+Shift+V.',
       'settings.appOnly': 'The shortcut works while the DSH window has focus. It does not steal typed letters while you are writing in a field.',
+      'settings.wakeTitle': 'Wake word',
+      'settings.wakeEnable': 'Enable wake word in standby',
+      'settings.wakeWords': 'Wake words',
+      'settings.wakeWordsHint': 'Separate words with commas. Defaults: 贾维斯, 大肥鱼.',
+      'settings.wakeSave': 'Save wake settings',
+      'settings.wakeSaved': 'Wake settings saved',
+      'settings.wakeInvalid': 'Enter at least one wake word.',
+      'settings.wakePrivacy': 'When enabled, the microphone stays on while this conversation is on screen. Only when you speak is a short recording sent to the current dictation provider (currently MiniMax) for wake-word detection, which uses quota. Turn it off to release the microphone. You can also include a request, e.g. “贾维斯，帮我查一下天气”.',
     }
 
     // ---------------------------------------------------------------- shortcuts
@@ -206,6 +228,89 @@ window.__ModuleLoader__.load({
       const [value, setValue] = useState(readShortcut)
       useEffect(() => subscribeShortcut(() => setValue(readShortcut())), [])
       return value
+    }
+
+    // -------------------------------------------------------------- wake words
+
+    const WAKE_STORAGE_KEY = 'dsh.minimax-voice-chat.wake.v1'
+    const DEFAULT_WAKE_WORDS = ['贾维斯', '大肥鱼']
+    let cachedWakeConfig = null
+    const wakeListeners = new Set()
+
+    function splitWakeWords(value) {
+      const parts = Array.isArray(value) ? value : String(value == null ? '' : value).split(/[,，、;；\n]+/)
+      const words = []
+      for (const part of parts) {
+        const word = String(part).trim()
+        if (word && !words.includes(word)) words.push(word)
+      }
+      return words
+    }
+
+    function readWakeConfig() {
+      if (cachedWakeConfig !== null) return cachedWakeConfig
+      let config = { enabled: true, words: DEFAULT_WAKE_WORDS.slice() }
+      try {
+        const stored = window.localStorage.getItem(WAKE_STORAGE_KEY)
+        if (stored) {
+          const parsed = JSON.parse(stored)
+          if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.enabled === 'boolean') config.enabled = parsed.enabled
+            const words = splitWakeWords(parsed.words)
+            if (words.length > 0) config.words = words
+          }
+        }
+      } catch (error) { /* use defaults */ }
+      cachedWakeConfig = config
+      return config
+    }
+
+    function saveWakeConfig(input) {
+      const words = splitWakeWords(input && input.words)
+      if (words.length === 0) return { ok: false }
+      const config = { enabled: input.enabled !== false, words }
+      cachedWakeConfig = config
+      try { window.localStorage.setItem(WAKE_STORAGE_KEY, JSON.stringify(config)) } catch (error) { /* keep in memory */ }
+      for (const listener of wakeListeners) {
+        try { listener() } catch (error) { /* ignore subscriber failures */ }
+      }
+      return { ok: true, config }
+    }
+
+    function subscribeWakeConfig(listener) {
+      wakeListeners.add(listener)
+      return () => { wakeListeners.delete(listener) }
+    }
+
+    function useWakeConfig() {
+      const [value, setValue] = useState(readWakeConfig)
+      useEffect(() => subscribeWakeConfig(() => setValue(readWakeConfig())), [])
+      return value
+    }
+
+    function escapeRegExp(text) {
+      return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+
+    /**
+     * Look for a configured wake word in a transcript. Characters may be
+     * separated by whitespace by the recognizer. Text after the wake word is
+     * returned as the first request.
+     */
+    function extractWakeWord(text, words) {
+      for (const word of words) {
+        const chars = Array.from(word).filter(ch => ch.trim().length > 0)
+        if (chars.length === 0) continue
+        const pattern = chars.map(ch => escapeRegExp(ch)).join('\\s*')
+        const match = text.match(new RegExp(pattern, 'i'))
+        if (!match) continue
+        const rest = (text.slice(0, match.index) + ' ' + text.slice(match.index + match[0].length))
+          .replace(/^[\s,，。.、!！?？:：;；~～-]+/, '')
+          .replace(/[\s,，。.、!！?？:：;；~～-]+$/, '')
+          .trim()
+        return { matched: true, rest }
+      }
+      return { matched: false, rest: text }
     }
 
     function isEditableTarget(target) {
@@ -408,6 +513,7 @@ window.__ModuleLoader__.load({
         let speech = options.alreadySpeaking === true
         let onsetSec = options.onsetSec === undefined ? null : options.onsetSec
         let lastVoice = started
+        let speechStartedAt = started
         const finish = (kind) => {
           if (settled) return
           settled = true
@@ -421,12 +527,12 @@ window.__ModuleLoader__.load({
         const tick = () => {
           if (!run.active || signal.aborted) { finish('stopped'); return }
           const now = performance.now()
-          if (now - started >= MAX_RECORD_SECONDS * 1000) { finish('final'); return }
           let amplitude = 0
           try { amplitude = recorder.amplitude() } catch (error) { amplitude = 0 }
           if (!speech) {
             if (amplitude > Math.max(0.012, floor * 3)) {
               speech = true
+              speechStartedAt = now
               lastVoice = now
               onsetSec = (now - recordingStartedAt) / 1000
             } else {
@@ -434,6 +540,7 @@ window.__ModuleLoader__.load({
               if (idleTimeoutMs > 0 && now - started >= idleTimeoutMs) { finish('idle'); return }
             }
           } else {
+            if (now - speechStartedAt >= MAX_RECORD_SECONDS * 1000) { finish('final'); return }
             if (amplitude > Math.max(0.008, floor * 2.5)) lastVoice = now
             if (now - lastVoice >= SILENCE_MS) { finish('final'); return }
           }
@@ -599,7 +706,9 @@ window.__ModuleLoader__.load({
       }
 
       const shortcut = useShortcutValue()
+      const wakeConfig = useWakeConfig()
       const [status, setStatus] = useState({ phase: 'idle', detail: '' })
+      const [wakeListening, setWakeListening] = useState(false)
       const draft = useInput(state => state.draft)
       const inputPhase = useInput(state => state.phase)
       const running = useSessionStatus(map => {
@@ -637,6 +746,111 @@ window.__ModuleLoader__.load({
           }
         }
       }, [])
+
+      const wakeKey = wakeConfig.words.join('\u0000')
+      useEffect(() => {
+        if (!wakeConfig.enabled) { setWakeListening(false); return undefined }
+        if (status.phase !== 'idle' || runRef.current) { setWakeListening(false); return undefined }
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext
+        if (!AudioContextClass) return undefined
+
+        let cancelled = false
+        let audioCtx = null
+        let activeRecorder = null
+        let handedOff = false
+        const wakeAbort = new AbortController()
+        const standby = { active: true, abort: wakeAbort, audioCtx: null, rec: null, player: null }
+        const resumeOnGesture = () => {
+          if (audioCtx && audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {})
+        }
+        window.addEventListener('pointerdown', resumeOnGesture, true)
+        window.addEventListener('keydown', resumeOnGesture, true)
+        setWakeListening(true)
+
+        void (async () => {
+          try {
+            audioCtx = new AudioContextClass()
+            standby.audioCtx = audioCtx
+            if (audioCtx.state === 'suspended') {
+              try { await audioCtx.resume() } catch (error) { /* a prior gesture may be required */ }
+            }
+            while (!cancelled && standby.active && !runRef.current) {
+              const recorder = new MicRecorder(audioCtx)
+              activeRecorder = recorder
+              standby.rec = recorder
+              await recorder.start()
+              if (cancelled || !standby.active || runRef.current) { recorder.cancel(); break }
+              const recStartedAt = performance.now()
+              const heard = await waitForSpeech(standby, recorder, { recordingStartedAt: recStartedAt, idleTimeoutMs: 0 })
+              standby.rec = null
+              activeRecorder = null
+              if (cancelled || !standby.active || runRef.current) { recorder.cancel(); break }
+              if (heard.kind !== 'final') { recorder.cancel(); break }
+
+              let wav
+              try {
+                wav = await recorder.stop(MAX_RECORD_SECONDS, Math.max(0, (heard.onsetSec || 0) - 0.25))
+              } catch (error) {
+                if (cancelled) break
+                setStatus({ phase: 'error', detail: tt('msg.wakeFailed') + (error && error.message ? '：' + error.message : '') })
+                break
+              }
+              if (cancelled || !standby.active || runRef.current) break
+
+              const result = await clientContext.remote.speech.transcribe({
+                audioBase64: audioBase64(wav),
+              }, wakeAbort.signal)
+              if (cancelled || !standby.active || runRef.current) break
+              if (!result || result.ok !== true) {
+                if (mountedRef.current) {
+                  const reason = result && result.error && result.error.message
+                  setStatus({ phase: 'error', detail: tt('msg.wakeFailed') + (reason ? '：' + reason : '') })
+                }
+                break
+              }
+              const text = String(result.value && result.value.text ? result.value.text : '').trim()
+              if (!text) continue
+              const found = extractWakeWord(text, wakeConfig.words)
+              if (found.matched) {
+                cancelled = true
+                handedOff = true
+                if (mountedRef.current) setWakeListening(false)
+                // Reuse the already-unlocked standby context so playback is allowed
+                // without a fresh click or keypress after the spoken wake word.
+                beginConversation(found.rest, audioCtx)
+                return
+              }
+            }
+          } catch (error) {
+            if (cancelled || !standby.active) return
+            const code = error && error.code
+            if (code === 'mic-permission') setStatus({ phase: 'error', detail: tt('msg.permission') })
+            else if (code === 'mic-missing' || code === 'mic-unavailable') setStatus({ phase: 'error', detail: tt('msg.noMic') })
+            else if (code !== 'mic-cancelled') setStatus({ phase: 'error', detail: tt('msg.wakeFailed') + (error && error.message ? '：' + error.message : '') })
+          } finally {
+            standby.active = false
+            standby.rec = null
+            window.removeEventListener('pointerdown', resumeOnGesture, true)
+            window.removeEventListener('keydown', resumeOnGesture, true)
+            if (activeRecorder) { try { activeRecorder.cancel() } catch (error) { /* ignore */ } activeRecorder = null }
+            if (audioCtx && !handedOff) { try { void audioCtx.close().catch(() => {}) } catch (error) { /* ignore */ } }
+            audioCtx = null
+            standby.audioCtx = null
+            if (mountedRef.current) setWakeListening(false)
+          }
+        })()
+
+        return () => {
+          cancelled = true
+          standby.active = false
+          try { wakeAbort.abort() } catch (error) { /* ignore */ }
+          window.removeEventListener('pointerdown', resumeOnGesture, true)
+          window.removeEventListener('keydown', resumeOnGesture, true)
+          if (activeRecorder) { try { activeRecorder.cancel() } catch (error) { /* ignore */ } }
+          if (audioCtx && !handedOff) { try { void audioCtx.close().catch(() => {}) } catch (error) { /* ignore */ } }
+          if (mountedRef.current) setWakeListening(false)
+        }
+      }, [wakeConfig.enabled, wakeKey, status.phase])
 
       function showPhase(run, phase) {
         if (runRef.current === run && run.active && mountedRef.current) setStatus({ phase, detail: '' })
@@ -904,45 +1118,51 @@ window.__ModuleLoader__.load({
         const signal = run.abort.signal
         try {
           while (runRef.current === run && run.active) {
-            showPhase(run, 'listening')
-            const recorder = new MicRecorder(run.audioCtx)
-            run.rec = recorder
-            await recorder.start()
-            const recStartedAt = performance.now()
-            if (!run.active) { recorder.cancel(); run.rec = null; return }
+            let text = ''
+            if (run.initialText) {
+              // The wake phrase was followed by a request in the same utterance.
+              text = String(run.initialText).trim()
+              run.initialText = ''
+            } else {
+              showPhase(run, 'listening')
+              const recorder = new MicRecorder(run.audioCtx)
+              run.rec = recorder
+              await recorder.start()
+              const recStartedAt = performance.now()
+              if (!run.active) { recorder.cancel(); run.rec = null; return }
 
-            const heard = await waitForSpeech(run, recorder, { recordingStartedAt: recStartedAt })
-            if (!run.active) { recorder.cancel(); run.rec = null; return }
-            if (heard.kind === 'idle') { recorder.cancel(); run.rec = null; finishRun(run, 'error', tt('msg.noSpeech')); return }
-            if (heard.kind !== 'final') { recorder.cancel(); run.rec = null; return }
+              const heard = await waitForSpeech(run, recorder, { recordingStartedAt: recStartedAt })
+              if (!run.active) { recorder.cancel(); run.rec = null; return }
+              if (heard.kind === 'idle') { recorder.cancel(); run.rec = null; finishRun(run, 'error', tt('msg.noSpeech')); return }
+              if (heard.kind !== 'final') { recorder.cancel(); run.rec = null; return }
 
-            let wav
-            try {
-              wav = await recorder.stop(MAX_RECORD_SECONDS, Math.max(0, (heard.onsetSec || 0) - 0.25))
-            } catch (error) {
+              let wav
+              try {
+                wav = await recorder.stop(MAX_RECORD_SECONDS, Math.max(0, (heard.onsetSec || 0) - 0.25))
+              } catch (error) {
+                run.rec = null
+                if (!run.active) return
+                const code = error && error.code
+                if (code === 'mic-cancelled') return
+                finishRun(run, 'error', tt('msg.noAudio'))
+                return
+              }
               run.rec = null
               if (!run.active) return
-              const code = error && error.code
-              if (code === 'mic-cancelled') return
-              finishRun(run, 'error', tt('msg.noAudio'))
-              return
-            }
-            run.rec = null
-            if (!run.active) return
 
-            let text
-            try {
-              text = await transcribeWav(run, wav)
-            } catch (error) {
+              try {
+                text = await transcribeWav(run, wav)
+              } catch (error) {
+                if (!run.active) return
+                finishRun(run, 'error', error && error.message ? error.message : tt('msg.transcribeFailed'))
+                return
+              }
               if (!run.active) return
-              finishRun(run, 'error', error && error.message ? error.message : tt('msg.transcribeFailed'))
-              return
-            }
-            if (!run.active) return
-            if (!text) {
-              showPhase(run, 'listening')
-              await delay(150, signal)
-              continue
+              if (!text) {
+                showPhase(run, 'listening')
+                await delay(150, signal)
+                continue
+              }
             }
             if ((draftRef.current || '').trim() !== '') {
               finishRun(run, 'error', tt('msg.draftNotEmpty'))
@@ -1018,7 +1238,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function beginConversation() {
+      function beginConversation(initialText, reuseCtx) {
         if (runRef.current) return
         if ((draftRef.current || '').trim() !== '') {
           setStatus({ phase: 'error', detail: tt('msg.draftNotEmpty') })
@@ -1033,15 +1253,20 @@ window.__ModuleLoader__.load({
           setStatus({ phase: 'error', detail: tt('msg.audioUnsupported') })
           return
         }
-        let audioCtx
-        try {
-          audioCtx = new AudioContextClass()
-        } catch (error) {
-          setStatus({ phase: 'error', detail: tt('msg.audioUnsupported') })
-          return
+        let audioCtx = reuseCtx && reuseCtx.state !== 'closed' ? reuseCtx : null
+        if (!audioCtx) {
+          try {
+            audioCtx = new AudioContextClass()
+          } catch (error) {
+            setStatus({ phase: 'error', detail: tt('msg.audioUnsupported') })
+            return
+          }
         }
         try { if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {}) } catch (error) { /* ignore */ }
-        const run = { active: true, abort: new AbortController(), audioCtx, rec: null, player: null }
+        const run = {
+          active: true, abort: new AbortController(), audioCtx, rec: null, player: null,
+          initialText: typeof initialText === 'string' ? initialText.trim() : '',
+        }
         runRef.current = run
         setStatus({ phase: 'starting', detail: '' })
         void runConversation(run)
@@ -1106,8 +1331,14 @@ window.__ModuleLoader__.load({
                 h('kbd', { style: S.kbd }, shortcut),
                 ' ' + tt('dock.hintSwitchSuffix')),
             )
-          : h('span', { style: S.hint },
-              h('kbd', { style: S.kbd }, shortcut), ' ' + tt('dock.idleHint')),
+          : wakeListening && wakeConfig.enabled
+            ? h('span', { style: S.hint },
+                tt('dock.wakeListening') + '「' + wakeConfig.words.join('」「') + '」' + tt('dock.wakeSuffix'),
+                ' · ' + tt('dock.hintSwitchPrefix') + ' ',
+                h('kbd', { style: S.kbd }, shortcut),
+              )
+            : h('span', { style: S.hint },
+                h('kbd', { style: S.kbd }, shortcut), ' ' + tt('dock.idleHint')),
         status.phase === 'error'
           ? h('span', { role: 'alert', style: S.error }, status.detail || tt('phase.error'))
           : null,
@@ -1123,12 +1354,21 @@ window.__ModuleLoader__.load({
         } catch (error) { return zh[key] || key }
       }
       const saved = useShortcutValue()
+      const wakeSaved = useWakeConfig()
       const [draft, setDraft] = useState(saved)
+      const [wakeEnabled, setWakeEnabled] = useState(wakeSaved.enabled)
+      const [wakeWordsText, setWakeWordsText] = useState(wakeSaved.words.join('，'))
+      const [wakeSavedNotice, setWakeSavedNotice] = useState(false)
+      const [wakeError, setWakeError] = useState('')
       const [recording, setRecording] = useState(false)
       const [savedNotice, setSavedNotice] = useState(false)
       const [error, setError] = useState('')
 
       useEffect(() => { setDraft(saved) }, [saved])
+      useEffect(() => {
+        setWakeEnabled(wakeSaved.enabled)
+        setWakeWordsText(wakeSaved.words.join('，'))
+      }, [wakeSaved])
 
       useEffect(() => {
         if (!recording) return undefined
@@ -1166,6 +1406,30 @@ window.__ModuleLoader__.load({
         setError('')
         setSavedNotice(true)
       }
+      const saveWake = () => {
+        const words = splitWakeWords(wakeWordsText)
+        if (words.length === 0) {
+          setWakeError(tt('settings.wakeInvalid'))
+          setWakeSavedNotice(false)
+          return
+        }
+        const result = saveWakeConfig({ enabled: wakeEnabled, words })
+        if (!result.ok) {
+          setWakeError(tt('settings.wakeInvalid'))
+          setWakeSavedNotice(false)
+          return
+        }
+        setWakeWordsText(result.config.words.join('，'))
+        setWakeError('')
+        setWakeSavedNotice(true)
+      }
+      const resetWake = () => {
+        setWakeEnabled(true)
+        setWakeWordsText(DEFAULT_WAKE_WORDS.join('，'))
+        saveWakeConfig({ enabled: true, words: DEFAULT_WAKE_WORDS.slice() })
+        setWakeError('')
+        setWakeSavedNotice(true)
+      }
 
       return h('div', { style: S.settings },
         h('div', { style: { fontWeight: 600, fontSize: '14px' } }, tt('settings.title')),
@@ -1184,6 +1448,28 @@ window.__ModuleLoader__.load({
         error ? h('div', { role: 'alert', style: S.error }, error) : null,
         savedNotice ? h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-business-primary)' } }, tt('settings.saved') + '：' + saved) : null,
         h('div', { style: S.settingsNote }, tt('settings.defaultHint') + ' ' + tt('settings.appOnly')),
+        h('div', { style: { borderTop: '0.5px solid var(--dsw-alias-border-l1)', paddingTop: '10px', fontWeight: 600 } }, tt('settings.wakeTitle')),
+        h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
+          h('input', {
+            type: 'checkbox', checked: wakeEnabled,
+            onChange: (event) => { setWakeEnabled(event.target.checked); setWakeError(''); setWakeSavedNotice(false) },
+          }),
+          tt('settings.wakeEnable'),
+        ),
+        h('div', { style: S.settingsRow },
+          h('label', { htmlFor: 'minimax-voice-chat-wake-words', style: { color: 'var(--dsw-alias-label-secondary)' } }, tt('settings.wakeWords')),
+          h('input', {
+            id: 'minimax-voice-chat-wake-words', style: Object.assign({}, S.input, { minWidth: '260px', flex: '1 1 260px' }),
+            type: 'text', value: wakeWordsText, spellCheck: false,
+            'aria-label': tt('settings.wakeWords'),
+            onChange: (event) => { setWakeWordsText(event.target.value); setWakeError(''); setWakeSavedNotice(false) },
+          }),
+          h('button', { type: 'button', style: S.button, onClick: saveWake }, tt('settings.wakeSave')),
+          h('button', { type: 'button', style: S.button, onClick: resetWake }, tt('settings.reset')),
+        ),
+        wakeError ? h('div', { role: 'alert', style: S.error }, wakeError) : null,
+        wakeSavedNotice ? h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-business-primary)' } }, tt('settings.wakeSaved')) : null,
+        h('div', { style: S.settingsNote }, tt('settings.wakeWordsHint') + ' ' + tt('settings.wakePrivacy')),
       )
     }
 

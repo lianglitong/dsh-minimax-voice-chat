@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
       'dock.idleHint': '开始连续语音对话',
       'dock.wakeListening': '待机唤醒中：叫',
       'dock.wakeSuffix': '就能开始连续对话',
+      'dock.wakeToggle': '待机唤醒',
+      'dock.wakeToggleHint': '开启或关闭待机唤醒（无需进入插件设置）',
       'phase.starting': '正在打开麦克风…',
       'phase.acknowledging': '我在，请说…',
       'phase.listening': '正在聆听…说完停顿一下就会自动发送',
@@ -83,6 +85,8 @@ window.__ModuleLoader__.load({
       'dock.idleHint': 'Start continuous voice chat',
       'dock.wakeListening': 'Wake word standby: say',
       'dock.wakeSuffix': 'to start continuous voice chat',
+      'dock.wakeToggle': 'Wake word',
+      'dock.wakeToggleHint': 'Turn wake-word standby on or off without opening plugin settings',
       'phase.starting': 'Opening the microphone…',
       'phase.acknowledging': 'I am here, go ahead…',
       'phase.listening': 'Listening… a pause sends your message',
@@ -700,6 +704,12 @@ window.__ModuleLoader__.load({
       button: {
         display: 'inline-flex', alignItems: 'center', gap: '6px', border: '0.5px solid var(--dsw-alias-border-l1)',
         borderRadius: '999px', padding: '3px 10px', background: 'transparent', color: 'inherit',
+        font: 'inherit', lineHeight: 1.4, cursor: 'pointer',
+      },
+      wakeToggle: {
+        display: 'inline-flex', alignItems: 'center', gap: '6px', flex: 'none',
+        border: '0.5px solid var(--dsw-alias-border-l1)', borderRadius: '999px',
+        padding: '3px 10px 3px 4px', background: 'transparent', color: 'inherit',
         font: 'inherit', lineHeight: 1.4, cursor: 'pointer',
       },
       kbd: {
@@ -1338,6 +1348,13 @@ window.__ModuleLoader__.load({
       }
       toggleRef.current = toggleFromUi
 
+      function toggleWakeFromDock() {
+        const current = readWakeConfig()
+        const next = !current.enabled
+        saveWakeConfig({ enabled: next, words: current.words, idleSeconds: current.idleSeconds })
+        if (next && status.phase === 'error' && !runRef.current) setStatus({ phase: 'idle', detail: '' })
+      }
+
       useEffect(() => {
         const onKeyDown = (event) => {
           if (shortcutCaptureActive) return
@@ -1377,6 +1394,33 @@ window.__ModuleLoader__.load({
           type: 'button', style: S.button, onClick: toggleFromUi, title: tt('dock.hint'),
           'aria-label': tt('dock.hint'), 'aria-pressed': active,
         }, tt(active ? 'dock.stop' : 'dock.launch')),
+        h('button', {
+          type: 'button', role: 'switch', 'aria-checked': wakeConfig.enabled,
+          'aria-label': tt('dock.wakeToggle'), title: tt('dock.wakeToggleHint'),
+          onClick: toggleWakeFromDock, style: S.wakeToggle,
+        },
+          h('span', {
+            'aria-hidden': true,
+            style: {
+              position: 'relative', display: 'inline-block', width: '24px', height: '14px', flex: 'none',
+              borderRadius: '999px',
+              background: wakeConfig.enabled
+                ? 'var(--dsw-alias-state-business-primary)'
+                : 'var(--dsw-alias-border-l2)',
+              transition: 'background 120ms ease',
+            },
+          },
+            h('span', {
+              style: {
+                position: 'absolute', top: '2px', left: wakeConfig.enabled ? '12px' : '2px',
+                width: '10px', height: '10px', borderRadius: '50%',
+                background: 'var(--dsw-alias-bg-base)',
+                transition: 'left 120ms ease',
+              },
+            }),
+          ),
+          tt('dock.wakeToggle'),
+        ),
         active
           ? h('div', { role: 'status', 'aria-live': 'polite', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
               h('span', { style: Object.assign({}, S.dot, { background: dotColor }), 'aria-hidden': true }),

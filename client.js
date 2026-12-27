@@ -24,8 +24,8 @@ window.__ModuleLoader__.load({
       'phase.listening': '正在聆听…说完停顿一下就会自动发送',
       'phase.transcribing': '正在识别…',
       'phase.sending': '正在发送…',
-      'phase.waiting': '正在等待回复…',
-      'phase.speaking': '正在朗读回复…',
+      'phase.waiting': '正在等待回复…（可以随时说话插话）',
+      'phase.speaking': '正在朗读回复…（可以直接说话打断）',
       'phase.error': '语音对话出错',
       'msg.noMic': '无法打开麦克风：浏览器不支持或没有麦克风。',
       'msg.permission': '麦克风权限被拒绝，请在浏览器里允许后重试。',
@@ -63,8 +63,8 @@ window.__ModuleLoader__.load({
       'phase.listening': 'Listening… a pause sends your message',
       'phase.transcribing': 'Transcribing…',
       'phase.sending': 'Sending…',
-      'phase.waiting': 'Waiting for the reply…',
-      'phase.speaking': 'Reading the reply aloud…',
+      'phase.waiting': 'Waiting for the reply… (speak to interject)',
+      'phase.speaking': 'Reading the reply aloud… (speak to interrupt)',
       'phase.error': 'Voice chat failed',
       'msg.noMic': 'Cannot open the microphone: it is unavailable in this browser.',
       'msg.permission': 'Microphone permission was denied. Allow it and try again.',
@@ -360,7 +360,7 @@ window.__ModuleLoader__.load({
         this.release()
       }
 
-      async stop(maxSeconds) {
+      async stop(maxSeconds, trimStartSeconds = 0) {
         const recorder = this.recorder
         if (!recorder || recorder.state !== 'recording') {
           this.release()
@@ -377,12 +377,15 @@ window.__ModuleLoader__.load({
           const blob = new Blob(this.chunks, { type: recorder.mimeType || 'audio/webm' })
           if (!blob.size) throw codedError('mic-empty')
           const decoded = await this.context.decodeAudioData(await blob.arrayBuffer())
-          const frames = Math.max(1, Math.floor(Math.min(decoded.duration, maxSeconds) * 16000))
+          const startAt = Math.max(0, Math.min(trimStartSeconds || 0, Math.max(0, decoded.duration - 0.02)))
+          const wanted = Math.min(maxSeconds, decoded.duration - startAt)
+          if (!(wanted > 0.02)) throw codedError('mic-empty')
+          const frames = Math.max(1, Math.floor(wanted * 16000))
           const offline = new OfflineAudioContext(1, frames, 16000)
           const source = offline.createBufferSource()
           source.buffer = decoded
           source.connect(offline.destination)
-          source.start()
+          source.start(0, startAt, wanted)
           const rendered = await offline.startRendering()
           return encodeWave(rendered.getChannelData(0))
         } finally {
@@ -392,23 +395,28 @@ window.__ModuleLoader__.load({
     }
 
     /** Wake detection on the live analyser. Pause length is the silence after speech has begun. */
-    function waitForSpeech(run, recorder) {
+    function waitForSpeech(run, recorder, options = {}) {
+      const cancelSignal = options.signal
+      const signal = cancelSignal === undefined ? run.abort.signal : AbortSignal.any([run.abort.signal, cancelSignal])
+      const recordingStartedAt = options.recordingStartedAt === undefined ? performance.now() : options.recordingStartedAt
+      const idleTimeoutMs = options.idleTimeoutMs === undefined ? IDLE_TIMEOUT_MS : options.idleTimeoutMs
       return new Promise((resolve) => {
-        const signal = run.abort.signal
         const started = performance.now()
         let timer = 0
         let settled = false
         let floor = 0.004
-        let speech = false
+        let speech = options.alreadySpeaking === true
+        let onsetSec = options.onsetSec === undefined ? null : options.onsetSec
         let lastVoice = started
-        const finish = (value) => {
+        const finish = (kind) => {
           if (settled) return
           settled = true
           clearInterval(timer)
           signal.removeEventListener('abort', onAbort)
-          resolve(value)
+          resolve({ kind, onsetSec })
         }
         const onAbort = () => finish('stopped')
+        if (signal.aborted) { finish('stopped'); return }
         signal.addEventListener('abort', onAbort, { once: true })
         const tick = () => {
           if (!run.active || signal.aborted) { finish('stopped'); return }
@@ -420,13 +428,57 @@ window.__ModuleLoader__.load({
             if (amplitude > Math.max(0.012, floor * 3)) {
               speech = true
               lastVoice = now
+              onsetSec = (now - recordingStartedAt) / 1000
             } else {
               floor = Math.min(0.012, Math.max(0.002, floor * 0.9 + amplitude * 0.1))
-              if (now - started >= IDLE_TIMEOUT_MS) { finish('idle'); return }
+              if (idleTimeoutMs > 0 && now - started >= idleTimeoutMs) { finish('idle'); return }
             }
           } else {
             if (amplitude > Math.max(0.008, floor * 2.5)) lastVoice = now
             if (now - lastVoice >= SILENCE_MS) { finish('final'); return }
+          }
+        }
+        timer = setInterval(tick, TICK_MS)
+      })
+    }
+
+    /**
+     * Resolve as soon as the live microphone hears the start of a user utterance.
+     * It returns the onset time so the utterance can be cut out of a recording
+     * that also contains the beginning of the assistant's playback.
+     */
+    function waitForSpeechStart(run, recorder, options = {}) {
+      const cancelSignal = options.signal
+      const signal = cancelSignal === undefined ? run.abort.signal : AbortSignal.any([run.abort.signal, cancelSignal])
+      const recordingStartedAt = options.recordingStartedAt === undefined ? performance.now() : options.recordingStartedAt
+      return new Promise((resolve) => {
+        let timer = 0
+        let settled = false
+        let floor = 0.004
+        let hits = 0
+        const finish = (kind, onsetSec) => {
+          if (settled) return
+          settled = true
+          clearInterval(timer)
+          signal.removeEventListener('abort', onAbort)
+          resolve({ kind, onsetSec: onsetSec === undefined ? null : onsetSec })
+        }
+        const onAbort = () => finish('stopped')
+        if (signal.aborted) { finish('stopped'); return }
+        signal.addEventListener('abort', onAbort, { once: true })
+        const tick = () => {
+          if (!run.active || signal.aborted) { finish('stopped'); return }
+          let amplitude = 0
+          try { amplitude = recorder.amplitude() } catch (error) { amplitude = 0 }
+          if (amplitude > Math.max(0.012, floor * 3)) {
+            hits++
+            if (hits >= 3) {
+              finish('speech', (performance.now() - recordingStartedAt) / 1000)
+              return
+            }
+          } else {
+            hits = 0
+            floor = Math.min(0.012, Math.max(0.002, floor * 0.9 + amplitude * 0.1))
           }
         }
         timer = setInterval(tick, TICK_MS)
@@ -597,8 +649,10 @@ window.__ModuleLoader__.load({
         setStatus(kind === 'error' ? { phase: 'error', detail: detail || '' } : { phase: 'idle', detail: '' })
       }
 
-      async function awaitReply(run, baseline) {
-        const signal = run.abort.signal
+      async function awaitReply(run, baseline, cancelSignal) {
+        const signal = cancelSignal === undefined
+          ? run.abort.signal
+          : AbortSignal.any([run.abort.signal, cancelSignal])
         let sawRunning = false
         const startedAt = Date.now()
         while (run.active && !signal.aborted) {
@@ -614,32 +668,233 @@ window.__ModuleLoader__.load({
         return null
       }
 
+      async function transcribeWav(run, wav) {
+        if (!clientContext?.remote?.speech) throw new Error('speech unavailable')
+        showPhase(run, 'transcribing')
+        const result = await clientContext.remote.speech.transcribe({
+          audioBase64: audioBase64(wav),
+        }, run.abort.signal)
+        if (!run.active) return ''
+        if (!result || result.ok !== true) {
+          const reason = result && result.error && result.error.message
+          throw new Error(tt('msg.transcribeFailed') + (reason ? '：' + reason : ''))
+        }
+        return String(result.value && result.value.text ? result.value.text : '').trim()
+      }
+
+      function sendViaComposer(text) {
+        if ((draftRef.current || '').trim() !== '') return false
+        if (inputPhaseRef.current !== 'plain') return false
+        inputActions.setDraft(text)
+        inputActions.submit()
+        return true
+      }
+
+      /** Steer the running turn with a new spoken idea; this interrupts the current answer. */
+      async function steerToSession(run, text) {
+        if (!clientContext?.sessions) throw new Error('sessions unavailable')
+        const binding = clientContext.sessions.binding(sessionId)
+        if (!binding || !binding.session || typeof binding.session.prompt !== 'function') throw new Error('session unavailable')
+        const result = await binding.session.prompt([{ type: 'text', text }], 'steer', run.abort.signal)
+        if (!result || result.ok !== true) {
+          const reason = result && result.error && result.error.message
+          throw new Error(reason || 'steer failed')
+        }
+      }
+
+      /**
+       * Wait for the reply while keeping the microphone open. If the user starts
+       * talking first, the turn is steered immediately instead of waiting for it
+       * to finish.
+       */
+      async function waitForReplyOrSpeech(run, baseline) {
+        const ear = new MicRecorder(run.audioCtx)
+        run.rec = ear
+        await ear.start()
+        const recStartedAt = performance.now()
+        if (!run.active) {
+          ear.cancel()
+          if (run.rec === ear) run.rec = null
+          return { kind: 'stopped' }
+        }
+        const earAbort = new AbortController()
+        const replyAbort = new AbortController()
+        const speechPromise = waitForSpeech(run, ear, {
+          signal: earAbort.signal, recordingStartedAt: recStartedAt, idleTimeoutMs: 0,
+        })
+        const replyPromise = awaitReply(run, baseline, replyAbort.signal)
+        const first = await Promise.race([
+          speechPromise.then(value => ({ side: 'speech', value })),
+          replyPromise.then(value => ({ side: 'reply', value })),
+        ])
+        if (first.side === 'reply') {
+          earAbort.abort()
+          ear.cancel()
+          if (run.rec === ear) run.rec = null
+          if (!run.active) return { kind: 'stopped' }
+          if (first.value === null) return { kind: 'stopped' }
+          if (first.value === 'pending') return { kind: 'pending' }
+          if (first.value === 'none') return { kind: 'none' }
+          return { kind: 'reply', messageId: first.value }
+        }
+        replyAbort.abort()
+        const heard = first.value
+        if (heard.kind !== 'final') {
+          earAbort.abort()
+          ear.cancel()
+          if (run.rec === ear) run.rec = null
+          return { kind: 'stopped' }
+        }
+        if (!run.active) {
+          ear.cancel()
+          if (run.rec === ear) run.rec = null
+          return { kind: 'stopped' }
+        }
+        let wav
+        try {
+          wav = await ear.stop(MAX_RECORD_SECONDS, Math.max(0, (heard.onsetSec || 0) - 0.25))
+        } finally {
+          if (run.rec === ear) run.rec = null
+        }
+        if (!run.active) return { kind: 'stopped' }
+        return { kind: 'speech', wav }
+      }
+
+      /** Wait through a running turn; every spoken interruption is sent as a steer and the wait continues. */
+      async function waitThroughInterruptions(run, baseline) {
+        let base = baseline
+        while (run.active) {
+          showPhase(run, 'waiting')
+          const outcome = await waitForReplyOrSpeech(run, base)
+          if (!run.active) return null
+          if (outcome.kind === 'stopped') return null
+          if (outcome.kind === 'pending') { finishRun(run, 'error', tt('msg.pending')); return null }
+          if (outcome.kind === 'none') { finishRun(run, 'error', tt('msg.noReply')); return null }
+          if (outcome.kind === 'reply') return outcome.messageId
+
+          let text
+          try {
+            text = await transcribeWav(run, outcome.wav)
+          } catch (error) {
+            if (!run.active) return null
+            finishRun(run, 'error', error && error.message ? error.message : tt('msg.transcribeFailed'))
+            return null
+          }
+          if (!run.active) return null
+          if (!text) continue
+
+          if (runningRef.current === true) {
+            try {
+              await steerToSession(run, text)
+            } catch (error) {
+              if (!run.active) return null
+              // The turn may have ended between the speech capture and the steer call.
+              base = lastAssistantIdRef.current || ''
+              showPhase(run, 'sending')
+              if (!sendViaComposer(text)) { finishRun(run, 'error', tt('msg.busy')); return null }
+            }
+          } else {
+            base = lastAssistantIdRef.current || ''
+            showPhase(run, 'sending')
+            if (!sendViaComposer(text)) { finishRun(run, 'error', tt('msg.draftNotEmpty')); return null }
+          }
+        }
+        return null
+      }
+
+      /**
+       * Play one reply while monitoring the microphone. A detected user
+       * utterance stops the player at once, keeps the earpiece recording, and
+       * returns the trimmed WAV that began at the detected speech onset.
+       */
       async function speakReply(run, messageId) {
         if (!clientContext?.remote?.readAloud) throw new Error('readAloud unavailable')
         const signal = run.abort.signal
         const planned = await clientContext.remote.readAloud.plan({ sessionId, messageId }, signal)
+        if (!run.active) return { kind: 'stopped' }
         if (!planned.ok) throw new Error(planned.error?.message || 'plan failed')
         const plan = planned.value
-        if (!plan || !Array.isArray(plan.segments) || plan.segments.length === 0) return
+        if (!plan || !Array.isArray(plan.segments) || plan.segments.length === 0) return { kind: 'done' }
         if (run.audioCtx.state === 'suspended') { try { await run.audioCtx.resume() } catch (error) { /* handled below */ } }
+
+        // Keep the microphone live during playback so the user can cut in by speaking.
+        const ear = new MicRecorder(run.audioCtx)
+        run.rec = ear
+        await ear.start()
+        const recStartedAt = performance.now()
+        if (!run.active) {
+          ear.cancel()
+          if (run.rec === ear) run.rec = null
+          return { kind: 'stopped' }
+        }
+
         const player = createPlayer(run.audioCtx)
         run.player = player
-        try {
+        const playAbort = new AbortController()
+        const watchAbort = new AbortController()
+        const playSignal = AbortSignal.any([signal, playAbort.signal])
+        const playback = (async () => {
           for (const segment of plan.segments) {
-            while (run.active && player.bufferedSeconds() * 1000 > plan.dispatchBelowMs) await delay(120, signal)
-            if (!run.active) return
+            while (run.active && !playSignal.aborted && player.bufferedSeconds() * 1000 > plan.dispatchBelowMs) await delay(120, playSignal)
+            if (!run.active || playSignal.aborted) return
             const frames = clientContext.remote.readAloud.synthesize({
               sessionId, messageId, seq: plan.seq, voice: plan.voice,
               start: segment.start, end: segment.end,
-            }, signal)
+            }, playSignal)
             for await (const frame of frames) {
-              if (!run.active) return
+              if (!run.active || playSignal.aborted) return
               player.enqueue(decodeBase64(frame.pcm), plan.sampleRate)
             }
           }
-          while (run.active && player.bufferedSeconds() > 0.04) await delay(80, signal)
-          await delay(120, signal)
+          while (run.active && !playSignal.aborted && player.bufferedSeconds() > 0.04) await delay(80, playSignal)
+          if (!run.active || playSignal.aborted) return
+          await delay(120, playSignal)
+        })()
+        const playbackSettled = playback.then(
+          () => ({ kind: 'played' }),
+          error => ({ kind: 'error', error }),
+        )
+        const speechWatch = waitForSpeechStart(run, ear, {
+          signal: watchAbort.signal, recordingStartedAt: recStartedAt,
+        }).then(value => ({ kind: 'watch', value }))
+
+        try {
+          const first = await Promise.race([playbackSettled, speechWatch])
+          if (first.kind === 'error') throw first.error
+          if (first.kind === 'played') {
+            watchAbort.abort()
+            ear.cancel()
+            if (run.rec === ear) run.rec = null
+            return { kind: 'done' }
+          }
+          if (first.value.kind !== 'speech') {
+            ear.cancel()
+            if (run.rec === ear) run.rec = null
+            return { kind: 'stopped' }
+          }
+
+          // Barge-in: stop every queued source and the in-flight synthesis.
+          const onsetSec = first.value.onsetSec || 0
+          playAbort.abort()
+          await playbackSettled
+          const ending = await waitForSpeech(run, ear, {
+            alreadySpeaking: true, onsetSec, recordingStartedAt: recStartedAt, idleTimeoutMs: 0,
+          })
+          if (ending.kind !== 'final') {
+            ear.cancel()
+            if (run.rec === ear) run.rec = null
+            return { kind: 'stopped' }
+          }
+          let wav
+          try {
+            wav = await ear.stop(MAX_RECORD_SECONDS, Math.max(0, onsetSec - 0.25))
+          } finally {
+            if (run.rec === ear) run.rec = null
+          }
+          return { kind: 'speech', wav }
         } finally {
+          watchAbort.abort()
+          playAbort.abort()
           run.player = null
           player.close()
         }
@@ -653,38 +908,37 @@ window.__ModuleLoader__.load({
             const recorder = new MicRecorder(run.audioCtx)
             run.rec = recorder
             await recorder.start()
+            const recStartedAt = performance.now()
             if (!run.active) { recorder.cancel(); run.rec = null; return }
 
-            const heard = await waitForSpeech(run, recorder)
-            run.rec = null
-            if (!run.active) { recorder.cancel(); return }
-            if (heard === 'idle') { recorder.cancel(); finishRun(run, 'error', tt('msg.noSpeech')); return }
-            if (heard !== 'final') { recorder.cancel(); return }
+            const heard = await waitForSpeech(run, recorder, { recordingStartedAt: recStartedAt })
+            if (!run.active) { recorder.cancel(); run.rec = null; return }
+            if (heard.kind === 'idle') { recorder.cancel(); run.rec = null; finishRun(run, 'error', tt('msg.noSpeech')); return }
+            if (heard.kind !== 'final') { recorder.cancel(); run.rec = null; return }
 
-            showPhase(run, 'transcribing')
             let wav
             try {
-              wav = await recorder.stop(MAX_RECORD_SECONDS)
+              wav = await recorder.stop(MAX_RECORD_SECONDS, Math.max(0, (heard.onsetSec || 0) - 0.25))
             } catch (error) {
+              run.rec = null
               if (!run.active) return
               const code = error && error.code
               if (code === 'mic-cancelled') return
               finishRun(run, 'error', tt('msg.noAudio'))
               return
             }
+            run.rec = null
             if (!run.active) return
 
-            if (!clientContext?.remote?.speech) throw new Error('speech unavailable')
-            const result = await clientContext.remote.speech.transcribe({
-              audioBase64: audioBase64(wav),
-            }, signal)
-            if (!run.active) return
-            if (!result || result.ok !== true) {
-              const reason = result && result.error && result.error.message
-              finishRun(run, 'error', tt('msg.transcribeFailed') + (reason ? '：' + reason : ''))
+            let text
+            try {
+              text = await transcribeWav(run, wav)
+            } catch (error) {
+              if (!run.active) return
+              finishRun(run, 'error', error && error.message ? error.message : tt('msg.transcribeFailed'))
               return
             }
-            const text = String(result.value && result.value.text ? result.value.text : '').trim()
+            if (!run.active) return
             if (!text) {
               showPhase(run, 'listening')
               await delay(150, signal)
@@ -699,28 +953,59 @@ window.__ModuleLoader__.load({
               return
             }
 
-            const baseline = lastAssistantIdRef.current || ''
+            let baseline = lastAssistantIdRef.current || ''
             showPhase(run, 'sending')
             inputActions.setDraft(text)
             inputActions.submit()
-            showPhase(run, 'waiting')
-            const reply = await awaitReply(run, baseline)
             if (!run.active) return
-            if (reply === null) return
-            if (reply === 'pending') { finishRun(run, 'error', tt('msg.pending')); return }
-            if (reply === 'none') { finishRun(run, 'error', tt('msg.noReply')); return }
 
-            showPhase(run, 'speaking')
-            try {
-              await speakReply(run, reply)
-            } catch (error) {
+            // One cycle waits for a reply (accepting steers while it runs),
+            // speaks it, and repeats if the user interrupts the playback.
+            while (run.active) {
+              const reply = await waitThroughInterruptions(run, baseline)
+              if (!run.active || !reply) return
+
+              showPhase(run, 'speaking')
+              let outcome
+              try {
+                outcome = await speakReply(run, reply)
+              } catch (error) {
+                if (!run.active) return
+                const reason = error && error.message
+                finishRun(run, 'error', tt('msg.readFailed') + (reason ? '：' + reason : ''))
+                return
+              }
               if (!run.active) return
-              const reason = error && error.message
-              finishRun(run, 'error', tt('msg.readFailed') + (reason ? '：' + reason : ''))
-              return
+              if (outcome.kind !== 'speech') break
+
+              // The user interrupted the playback: transcribe the captured
+              // utterance and immediately continue the conversation with it.
+              let spokenText
+              try {
+                spokenText = await transcribeWav(run, outcome.wav)
+              } catch (error) {
+                if (!run.active) return
+                finishRun(run, 'error', error && error.message ? error.message : tt('msg.transcribeFailed'))
+                return
+              }
+              if (!run.active) return
+              if (!spokenText) break
+
+              if (runningRef.current === true) {
+                try {
+                  await steerToSession(run, spokenText)
+                } catch (error) {
+                  if (!run.active) return
+                  baseline = lastAssistantIdRef.current || ''
+                  showPhase(run, 'sending')
+                  if (!sendViaComposer(spokenText)) { finishRun(run, 'error', tt('msg.busy')); return }
+                }
+              } else {
+                baseline = lastAssistantIdRef.current || ''
+                showPhase(run, 'sending')
+                if (!sendViaComposer(spokenText)) { finishRun(run, 'error', tt('msg.draftNotEmpty')); return }
+              }
             }
-            if (!run.active) return
-            await delay(250, signal)
           }
         } catch (error) {
           if (!run.active) return
@@ -917,6 +1202,6 @@ window.__ModuleLoader__.load({
       }, VoiceChatSettings))
     }
 
-    return { inject: ['slots', 'locale', 'remote', 'remote.speech', 'remote.readAloud'], apply }
+    return { inject: ['slots', 'locale', 'remote', 'remote.speech', 'remote.readAloud', 'sessions'], apply }
   },
 })

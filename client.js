@@ -1,0 +1,922 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-minimax-voice-chat',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useRef } = React
+
+    const NS = 'minimaxVoiceChat'
+    const STORAGE_KEY = 'dsh.minimax-voice-chat.shortcut.v1'
+    const DEFAULT_SHORTCUT = 'Shift+Z'
+    const MAX_RECORD_SECONDS = 60
+    const SILENCE_MS = 1500
+    const IDLE_TIMEOUT_MS = 30000
+    const TICK_MS = 80
+
+    const zh = {
+      'dock.launch': '语音对话',
+      'dock.stop': '停止',
+      'dock.hint': '开始或停止连续语音对话',
+      'dock.hintSwitchPrefix': '按',
+      'dock.hintSwitchSuffix': '可随时停止',
+      'dock.idleHint': '开始连续语音对话',
+      'phase.starting': '正在打开麦克风…',
+      'phase.listening': '正在聆听…说完停顿一下就会自动发送',
+      'phase.transcribing': '正在识别…',
+      'phase.sending': '正在发送…',
+      'phase.waiting': '正在等待回复…',
+      'phase.speaking': '正在朗读回复…',
+      'phase.error': '语音对话出错',
+      'msg.noMic': '无法打开麦克风：浏览器不支持或没有麦克风。',
+      'msg.permission': '麦克风权限被拒绝，请在浏览器里允许后重试。',
+      'msg.noSpeech': '30 秒没听到声音，已退出语音对话。',
+      'msg.noAudio': '没有录到可用的声音。',
+      'msg.transcribeFailed': '语音识别失败',
+      'msg.draftNotEmpty': '输入框里已有内容。请先清空或发送后再开始语音对话。',
+      'msg.busy': '当前会话还在运行。请等它结束后再开始语音对话。',
+      'msg.pending': '当前会话需要你手动确认或回答问题，语音对话已停止。',
+      'msg.noReply': '这一轮没有等到可朗读的回复。',
+      'msg.readFailed': '朗读回复失败',
+      'msg.failed': '语音对话出错',
+      'msg.audioUnsupported': '当前环境不支持音频播放。',
+      'settings.title': '连续语音对话 · 快捷键',
+      'settings.desc': '按快捷键开始或停止连续语音对话。开始后会自动录音，停顿约 1.5 秒后自动发送；回复完成后用内置朗读（当前 MiniMax 少女音色）朗读，读完自动继续听。',
+      'settings.shortcut': '快捷键',
+      'settings.record': '录制快捷键',
+      'settings.recording': '请按下新的快捷键…（按 Esc 取消）',
+      'settings.save': '保存',
+      'settings.reset': '恢复默认',
+      'settings.saved': '快捷键已保存',
+      'settings.invalid': '快捷键格式无效。请使用“修饰键 + 按键”的写法，例如 Shift+Z 或 Ctrl+Shift+V。',
+      'settings.defaultHint': '默认是 Shift+Z，也可以直接输入，例如 Ctrl+Shift+V。',
+      'settings.appOnly': '快捷键只在 DSH 窗口获得焦点时生效；当输入框里正在输入文字时，不会抢走你打的字。',
+    }
+
+    const en = {
+      'dock.launch': 'Voice chat',
+      'dock.stop': 'Stop',
+      'dock.hint': 'Start or stop continuous voice chat',
+      'dock.hintSwitchPrefix': 'Press',
+      'dock.hintSwitchSuffix': 'to stop',
+      'dock.idleHint': 'Start continuous voice chat',
+      'phase.starting': 'Opening the microphone…',
+      'phase.listening': 'Listening… a pause sends your message',
+      'phase.transcribing': 'Transcribing…',
+      'phase.sending': 'Sending…',
+      'phase.waiting': 'Waiting for the reply…',
+      'phase.speaking': 'Reading the reply aloud…',
+      'phase.error': 'Voice chat failed',
+      'msg.noMic': 'Cannot open the microphone: it is unavailable in this browser.',
+      'msg.permission': 'Microphone permission was denied. Allow it and try again.',
+      'msg.noSpeech': 'No speech for 30 seconds; voice chat stopped.',
+      'msg.noAudio': 'The recording contained no usable audio.',
+      'msg.transcribeFailed': 'Speech recognition failed',
+      'msg.draftNotEmpty': 'The composer already has text. Clear or send it before starting voice chat.',
+      'msg.busy': 'This session is still running. Wait for it to finish before starting voice chat.',
+      'msg.pending': 'This session needs you to confirm or answer something. Voice chat stopped.',
+      'msg.noReply': 'No reply that can be read aloud arrived for this turn.',
+      'msg.readFailed': 'Reading the reply aloud failed',
+      'msg.failed': 'Voice chat failed',
+      'msg.audioUnsupported': 'Audio playback is not supported in this environment.',
+      'settings.title': 'Continuous voice chat · Shortcut',
+      'settings.desc': 'Press the shortcut to start or stop continuous voice chat. It records automatically, sends after a pause of about 1.5 seconds, reads the finished reply through the built-in Read aloud provider (currently MiniMax 少女), and resumes listening when playback ends.',
+      'settings.shortcut': 'Shortcut',
+      'settings.record': 'Record shortcut',
+      'settings.recording': 'Press the new shortcut… (Esc cancels)',
+      'settings.save': 'Save',
+      'settings.reset': 'Reset',
+      'settings.saved': 'Shortcut saved',
+      'settings.invalid': 'Invalid shortcut. Use modifiers plus a key, such as Shift+Z or Ctrl+Shift+V.',
+      'settings.defaultHint': 'The default is Shift+Z. You can also type a shortcut such as Ctrl+Shift+V.',
+      'settings.appOnly': 'The shortcut works while the DSH window has focus. It does not steal typed letters while you are writing in a field.',
+    }
+
+    // ---------------------------------------------------------------- shortcuts
+
+    const MODIFIER_NAMES = new Map([
+      ['ctrl', 'ctrl'], ['control', 'ctrl'], ['alt', 'alt'], ['option', 'alt'],
+      ['shift', 'shift'], ['meta', 'meta'], ['cmd', 'meta'], ['command', 'meta'],
+      ['win', 'meta'], ['super', 'meta'],
+    ])
+    const KEY_ALIASES = new Map([
+      ['space', 'Space'], ['spacebar', 'Space'], ['enter', 'Enter'], ['return', 'Enter'],
+      ['tab', 'Tab'], ['escape', 'Escape'], ['esc', 'Escape'], ['backspace', 'Backspace'],
+      ['delete', 'Delete'], ['insert', 'Insert'], ['home', 'Home'], ['end', 'End'],
+      ['pageup', 'PageUp'], ['pagedown', 'PageDown'], ['up', 'ArrowUp'], ['down', 'ArrowDown'],
+      ['left', 'ArrowLeft'], ['right', 'ArrowRight'], ['arrowup', 'ArrowUp'], ['arrowdown', 'ArrowDown'],
+      ['arrowleft', 'ArrowLeft'], ['arrowright', 'ArrowRight'],
+    ])
+    const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS'])
+
+    function normalizeKeyToken(token) {
+      if (typeof token !== 'string' || token.length === 0) return ''
+      if (token.length === 1) return token.toUpperCase()
+      const lower = token.toLowerCase()
+      if (KEY_ALIASES.has(lower)) return KEY_ALIASES.get(lower)
+      if (/^f([1-9]|1[0-2])$/.test(lower)) return lower.toUpperCase()
+      return ''
+    }
+
+    function parseShortcut(value) {
+      const raw = String(value == null ? '' : value).trim()
+      if (!raw) return { ok: false }
+      const tokens = raw.split('+').map(part => part.trim()).filter(Boolean)
+      if (tokens.length === 0) return { ok: false }
+      const mods = { ctrl: false, alt: false, shift: false, meta: false }
+      let key = ''
+      let hasMain = false
+      for (const token of tokens) {
+        const modifier = MODIFIER_NAMES.get(token.toLowerCase())
+        if (modifier !== undefined) {
+          if (mods[modifier]) return { ok: false }
+          mods[modifier] = true
+          continue
+        }
+        if (hasMain) return { ok: false }
+        const normalized = normalizeKeyToken(token)
+        if (!normalized) return { ok: false }
+        key = normalized
+        hasMain = true
+      }
+      if (!hasMain) return { ok: false }
+      const parts = []
+      if (mods.ctrl) parts.push('Ctrl')
+      if (mods.alt) parts.push('Alt')
+      if (mods.shift) parts.push('Shift')
+      if (mods.meta) parts.push('Meta')
+      parts.push(key)
+      return { ok: true, mods, key, text: parts.join('+') }
+    }
+
+    function matchesEvent(event, parsed) {
+      if (!parsed.ok) return false
+      if (normalizeKeyToken(event.key) !== parsed.key) return false
+      return event.ctrlKey === parsed.mods.ctrl && event.altKey === parsed.mods.alt &&
+        event.shiftKey === parsed.mods.shift && event.metaKey === parsed.mods.meta
+    }
+
+    function comboTextFromEvent(event) {
+      if (MODIFIER_KEYS.has(event.key)) return ''
+      const key = normalizeKeyToken(event.key)
+      if (!key) return ''
+      const parts = []
+      if (event.ctrlKey) parts.push('Ctrl')
+      if (event.altKey) parts.push('Alt')
+      if (event.shiftKey) parts.push('Shift')
+      if (event.metaKey) parts.push('Meta')
+      parts.push(key)
+      return parts.join('+')
+    }
+
+    let cachedShortcut = null
+    const shortcutListeners = new Set()
+    let shortcutCaptureActive = false
+
+    function readShortcut() {
+      if (cachedShortcut !== null) return cachedShortcut
+      let value = DEFAULT_SHORTCUT
+      try {
+        const stored = window.localStorage.getItem(STORAGE_KEY)
+        if (stored) {
+          const parsed = parseShortcut(stored)
+          if (parsed.ok) value = parsed.text
+        }
+      } catch (error) { /* localStorage may be unavailable */ }
+      cachedShortcut = value
+      return value
+    }
+
+    function saveShortcut(value) {
+      const parsed = parseShortcut(value)
+      if (!parsed.ok) return { ok: false }
+      cachedShortcut = parsed.text
+      try { window.localStorage.setItem(STORAGE_KEY, parsed.text) } catch (error) { /* keep in memory */ }
+      for (const listener of shortcutListeners) {
+        try { listener() } catch (error) { /* ignore subscriber failures */ }
+      }
+      return { ok: true, text: parsed.text }
+    }
+
+    function subscribeShortcut(listener) {
+      shortcutListeners.add(listener)
+      return () => { shortcutListeners.delete(listener) }
+    }
+
+    function useShortcutValue() {
+      const [value, setValue] = useState(readShortcut)
+      useEffect(() => subscribeShortcut(() => setValue(readShortcut())), [])
+      return value
+    }
+
+    function isEditableTarget(target) {
+      if (!target || typeof target !== 'object') return false
+      const element = target.nodeType === 1 ? target : target.parentElement
+      if (!element) return false
+      if (element.isContentEditable) return true
+      const tag = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : ''
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true
+      const role = typeof element.getAttribute === 'function' ? element.getAttribute('role') : null
+      return role === 'textbox' || role === 'combobox'
+    }
+
+    // ------------------------------------------------------------------- audio
+
+    function delay(ms, signal) {
+      return new Promise((resolve) => {
+        if (signal && signal.aborted) { resolve(); return }
+        let timer = 0
+        const done = () => {
+          clearTimeout(timer)
+          if (signal) signal.removeEventListener('abort', done)
+          resolve()
+        }
+        timer = setTimeout(done, ms)
+        if (signal) signal.addEventListener('abort', done, { once: true })
+      })
+    }
+
+    function encodeWave(samples) {
+      const bytes = new Uint8Array(44 + samples.length * 2)
+      const view = new DataView(bytes.buffer)
+      const text = (at, value) => { for (let i = 0; i < value.length; i++) bytes[at + i] = value.charCodeAt(i) }
+      text(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); text(8, 'WAVE'); text(12, 'fmt ')
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+      view.setUint32(24, 16000, true); view.setUint32(28, 32000, true)
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data')
+      view.setUint32(40, samples.length * 2, true)
+      for (let i = 0; i < samples.length; i++) {
+        const value = Math.max(-1, Math.min(1, samples[i]))
+        view.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true)
+      }
+      return bytes
+    }
+
+    function audioBase64(bytes) {
+      let text = ''
+      for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      return btoa(text)
+    }
+
+    function decodeBase64(base64) {
+      const binary = atob(base64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      return bytes
+    }
+
+    function codedError(code) {
+      const error = new Error(code)
+      error.code = code
+      return error
+    }
+
+    /** Microphone capture. It shares the voice run's AudioContext so playback stays unlocked. */
+    class MicRecorder {
+      constructor(context) {
+        this.context = context
+        this.stream = null
+        this.source = null
+        this.analyser = null
+        this.samples = null
+        this.recorder = null
+        this.chunks = []
+        this.cancelled = false
+      }
+
+      async start() {
+        const devices = navigator.mediaDevices
+        if (!devices || typeof devices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+          throw codedError('mic-unavailable')
+        }
+        let stream
+        try {
+          stream = await devices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false,
+          })
+        } catch (error) {
+          const name = error && error.name
+          if (name === 'NotAllowedError' || name === 'SecurityError') throw codedError('mic-permission')
+          if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') throw codedError('mic-missing')
+          throw error
+        }
+        if (this.cancelled) {
+          stream.getTracks().forEach(track => track.stop())
+          throw codedError('mic-cancelled')
+        }
+        this.stream = stream
+        try {
+          if (this.context.state === 'suspended') {
+            try { await this.context.resume() } catch (error) { /* recording still works for analysis in most Chromium builds */ }
+          }
+          this.analyser = this.context.createAnalyser()
+          this.analyser.fftSize = 2048
+          this.samples = new Float32Array(this.analyser.fftSize)
+          this.source = this.context.createMediaStreamSource(stream)
+          this.source.connect(this.analyser)
+          this.recorder = new MediaRecorder(stream)
+          this.chunks = []
+          this.recorder.ondataavailable = (event) => { if (event.data && event.data.size > 0) this.chunks.push(event.data) }
+          this.recorder.start()
+        } catch (error) {
+          this.release()
+          throw error
+        }
+      }
+
+      amplitude() {
+        if (!this.analyser || !this.samples) return 0
+        this.analyser.getFloatTimeDomainData(this.samples)
+        let sum = 0
+        for (let i = 0; i < this.samples.length; i++) sum += this.samples[i] * this.samples[i]
+        return Math.sqrt(sum / this.samples.length)
+      }
+
+      stopTracks() {
+        if (this.stream) {
+          try { this.stream.getTracks().forEach(track => track.stop()) } catch (error) { /* ignore */ }
+        }
+      }
+
+      release() {
+        const recorder = this.recorder
+        if (recorder && recorder.state === 'recording') {
+          try { recorder.stop() } catch (error) { /* ignore */ }
+        }
+        this.stopTracks()
+        if (this.source) {
+          try { this.source.disconnect() } catch (error) { /* ignore */ }
+        }
+        this.recorder = null
+        this.stream = null
+        this.source = null
+        this.analyser = null
+        this.samples = null
+        this.chunks = []
+      }
+
+      cancel() {
+        this.cancelled = true
+        this.release()
+      }
+
+      async stop(maxSeconds) {
+        const recorder = this.recorder
+        if (!recorder || recorder.state !== 'recording') {
+          this.release()
+          throw codedError('mic-empty')
+        }
+        try {
+          await new Promise((resolve, reject) => {
+            recorder.onstop = () => resolve()
+            recorder.onerror = () => reject(codedError('mic-empty'))
+            try { recorder.stop() } catch (error) { reject(codedError('mic-empty')) }
+          })
+          this.stopTracks()
+          if (this.cancelled) throw codedError('mic-cancelled')
+          const blob = new Blob(this.chunks, { type: recorder.mimeType || 'audio/webm' })
+          if (!blob.size) throw codedError('mic-empty')
+          const decoded = await this.context.decodeAudioData(await blob.arrayBuffer())
+          const frames = Math.max(1, Math.floor(Math.min(decoded.duration, maxSeconds) * 16000))
+          const offline = new OfflineAudioContext(1, frames, 16000)
+          const source = offline.createBufferSource()
+          source.buffer = decoded
+          source.connect(offline.destination)
+          source.start()
+          const rendered = await offline.startRendering()
+          return encodeWave(rendered.getChannelData(0))
+        } finally {
+          this.release()
+        }
+      }
+    }
+
+    /** Wake detection on the live analyser. Pause length is the silence after speech has begun. */
+    function waitForSpeech(run, recorder) {
+      return new Promise((resolve) => {
+        const signal = run.abort.signal
+        const started = performance.now()
+        let timer = 0
+        let settled = false
+        let floor = 0.004
+        let speech = false
+        let lastVoice = started
+        const finish = (value) => {
+          if (settled) return
+          settled = true
+          clearInterval(timer)
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        }
+        const onAbort = () => finish('stopped')
+        signal.addEventListener('abort', onAbort, { once: true })
+        const tick = () => {
+          if (!run.active || signal.aborted) { finish('stopped'); return }
+          const now = performance.now()
+          if (now - started >= MAX_RECORD_SECONDS * 1000) { finish('final'); return }
+          let amplitude = 0
+          try { amplitude = recorder.amplitude() } catch (error) { amplitude = 0 }
+          if (!speech) {
+            if (amplitude > Math.max(0.012, floor * 3)) {
+              speech = true
+              lastVoice = now
+            } else {
+              floor = Math.min(0.012, Math.max(0.002, floor * 0.9 + amplitude * 0.1))
+              if (now - started >= IDLE_TIMEOUT_MS) { finish('idle'); return }
+            }
+          } else {
+            if (amplitude > Math.max(0.008, floor * 2.5)) lastVoice = now
+            if (now - lastVoice >= SILENCE_MS) { finish('final'); return }
+          }
+        }
+        timer = setInterval(tick, TICK_MS)
+      })
+    }
+
+    /** Gapless PCM16 playback on one shared AudioContext. Closing stops sources but keeps the context. */
+    function createPlayer(context) {
+      const playing = new Set()
+      let end = 0
+      return {
+        enqueue(pcm, sampleRate) {
+          if (!pcm || pcm.byteLength < 2) return
+          if (context.state === 'suspended') void context.resume().catch(() => {})
+          const frames = pcm.byteLength >> 1
+          const buffer = context.createBuffer(1, frames, sampleRate)
+          const channel = buffer.getChannelData(0)
+          const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
+          for (let i = 0; i < frames; i++) channel[i] = view.getInt16(i * 2, true) / 32768
+          const source = context.createBufferSource()
+          source.buffer = buffer
+          source.connect(context.destination)
+          const startAt = Math.max(end, context.currentTime + 0.03)
+          source.start(startAt)
+          end = startAt + buffer.duration
+          playing.add(source)
+          source.addEventListener('ended', () => { playing.delete(source) }, { once: true })
+        },
+        bufferedSeconds() { return Math.max(0, end - context.currentTime) },
+        close() {
+          for (const source of playing) {
+            try { source.stop() } catch (error) { /* already stopped */ }
+          }
+          playing.clear()
+          end = 0
+        },
+      }
+    }
+
+    function disposeRun(run) {
+      run.active = false
+      try { run.abort.abort() } catch (error) { /* ignore */ }
+      if (run.rec) {
+        try { run.rec.cancel() } catch (error) { /* ignore */ }
+        run.rec = null
+      }
+      if (run.player) {
+        try { run.player.close() } catch (error) { /* ignore */ }
+        run.player = null
+      }
+      if (run.audioCtx) {
+        try { void run.audioCtx.close().catch(() => {}) } catch (error) { /* ignore */ }
+        run.audioCtx = null
+      }
+    }
+
+    // ------------------------------------------------------- conversation wiring
+
+    function lastAssistantMessageId(chat) {
+      let newest = ''
+      let newestSeq = -Infinity
+      try {
+        for (const node of chat.nodes.values()) {
+          if (!node || node.kind !== 'assistant-step') continue
+          const final = node.data && node.data.finalNode
+          if (!final || !final.messageId) continue
+          if (typeof node.anchorSeq === 'number' && node.anchorSeq > newestSeq) {
+            newestSeq = node.anchorSeq
+            newest = final.messageId
+          }
+        }
+      } catch (error) { return '' }
+      return newest
+    }
+
+    // ----------------------------------------------------------------------- UI
+
+    const S = {
+      dock: {
+        // Match the composer card: same max width, centred, same side
+        // clearance as the native input bar above/below it.
+        boxSizing: 'border-box',
+        display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minHeight: '24px',
+        width: 'calc(100% - var(--dsh-composer-side-clearance, 16px) - var(--dsh-composer-side-clearance, 16px))',
+        maxWidth: 'var(--dsh-composer-card-max-width, 912px)',
+        margin: '0 auto', padding: '0',
+        fontSize: '12px', color: 'var(--dsw-alias-label-secondary)',
+      },
+      button: {
+        display: 'inline-flex', alignItems: 'center', gap: '6px', border: '0.5px solid var(--dsw-alias-border-l1)',
+        borderRadius: '999px', padding: '3px 10px', background: 'transparent', color: 'inherit',
+        font: 'inherit', lineHeight: 1.4, cursor: 'pointer',
+      },
+      kbd: {
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '11px',
+        padding: '0 5px', borderRadius: '4px', border: '0.5px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)',
+      },
+      dot: { width: '7px', height: '7px', borderRadius: '50%', flex: 'none' },
+      hint: { color: 'var(--dsw-alias-label-tertiary)' },
+      error: { color: 'var(--dsw-alias-state-error-primary)' },
+      input: {
+        minWidth: '170px', border: '0.5px solid var(--dsw-alias-border-l1)', borderRadius: '6px',
+        padding: '5px 8px', background: 'transparent', color: 'inherit', font: 'inherit',
+      },
+      settings: { display: 'grid', gap: '10px', fontSize: '13px' },
+      settingsRow: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' },
+      settingsNote: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px' },
+    }
+
+    function VoiceChatDock(props) {
+      const { t, sessionId, inputActions, useChat, useInput, useSessionStatus } = props
+      const tt = (key) => {
+        try {
+          const value = typeof t === 'function' ? t(key) : undefined
+          return value || zh[key] || key
+        } catch (error) { return zh[key] || key }
+      }
+
+      const shortcut = useShortcutValue()
+      const [status, setStatus] = useState({ phase: 'idle', detail: '' })
+      const draft = useInput(state => state.draft)
+      const inputPhase = useInput(state => state.phase)
+      const running = useSessionStatus(map => {
+        const entry = map.get(sessionId)
+        return entry !== undefined && entry.running === true
+      })
+      const pending = useSessionStatus(map => {
+        const entry = map.get(sessionId)
+        return entry !== undefined && entry.pendingInteraction !== undefined
+      })
+      const lastAssistantId = useChat(lastAssistantMessageId)
+
+      const runRef = useRef(null)
+      const mountedRef = useRef(true)
+      const draftRef = useRef('')
+      const inputPhaseRef = useRef('plain')
+      const runningRef = useRef(false)
+      const pendingRef = useRef(false)
+      const lastAssistantIdRef = useRef('')
+      const toggleRef = useRef(() => {})
+      draftRef.current = draft || ''
+      inputPhaseRef.current = inputPhase || 'plain'
+      runningRef.current = running
+      pendingRef.current = pending
+      lastAssistantIdRef.current = lastAssistantId || ''
+
+      useEffect(() => {
+        mountedRef.current = true
+        return () => {
+          mountedRef.current = false
+          const run = runRef.current
+          if (run) {
+            runRef.current = null
+            disposeRun(run)
+          }
+        }
+      }, [])
+
+      function showPhase(run, phase) {
+        if (runRef.current === run && run.active && mountedRef.current) setStatus({ phase, detail: '' })
+      }
+
+      function finishRun(run, kind, detail) {
+        if (runRef.current === run) runRef.current = null
+        disposeRun(run)
+        if (!mountedRef.current) return
+        setStatus(kind === 'error' ? { phase: 'error', detail: detail || '' } : { phase: 'idle', detail: '' })
+      }
+
+      async function awaitReply(run, baseline) {
+        const signal = run.abort.signal
+        let sawRunning = false
+        const startedAt = Date.now()
+        while (run.active && !signal.aborted) {
+          if (pendingRef.current) return 'pending'
+          const isRunning = runningRef.current === true
+          if (isRunning) sawRunning = true
+          const id = lastAssistantIdRef.current || ''
+          if (sawRunning && !isRunning && id && id !== baseline) return id
+          if (sawRunning && !isRunning && id === baseline && Date.now() - startedAt > 1200) return 'none'
+          if (!sawRunning && !isRunning && Date.now() - startedAt > 20000) return 'none'
+          await delay(200, signal)
+        }
+        return null
+      }
+
+      async function speakReply(run, messageId) {
+        if (!clientContext?.remote?.readAloud) throw new Error('readAloud unavailable')
+        const signal = run.abort.signal
+        const planned = await clientContext.remote.readAloud.plan({ sessionId, messageId }, signal)
+        if (!planned.ok) throw new Error(planned.error?.message || 'plan failed')
+        const plan = planned.value
+        if (!plan || !Array.isArray(plan.segments) || plan.segments.length === 0) return
+        if (run.audioCtx.state === 'suspended') { try { await run.audioCtx.resume() } catch (error) { /* handled below */ } }
+        const player = createPlayer(run.audioCtx)
+        run.player = player
+        try {
+          for (const segment of plan.segments) {
+            while (run.active && player.bufferedSeconds() * 1000 > plan.dispatchBelowMs) await delay(120, signal)
+            if (!run.active) return
+            const frames = clientContext.remote.readAloud.synthesize({
+              sessionId, messageId, seq: plan.seq, voice: plan.voice,
+              start: segment.start, end: segment.end,
+            }, signal)
+            for await (const frame of frames) {
+              if (!run.active) return
+              player.enqueue(decodeBase64(frame.pcm), plan.sampleRate)
+            }
+          }
+          while (run.active && player.bufferedSeconds() > 0.04) await delay(80, signal)
+          await delay(120, signal)
+        } finally {
+          run.player = null
+          player.close()
+        }
+      }
+
+      async function runConversation(run) {
+        const signal = run.abort.signal
+        try {
+          while (runRef.current === run && run.active) {
+            showPhase(run, 'listening')
+            const recorder = new MicRecorder(run.audioCtx)
+            run.rec = recorder
+            await recorder.start()
+            if (!run.active) { recorder.cancel(); run.rec = null; return }
+
+            const heard = await waitForSpeech(run, recorder)
+            run.rec = null
+            if (!run.active) { recorder.cancel(); return }
+            if (heard === 'idle') { recorder.cancel(); finishRun(run, 'error', tt('msg.noSpeech')); return }
+            if (heard !== 'final') { recorder.cancel(); return }
+
+            showPhase(run, 'transcribing')
+            let wav
+            try {
+              wav = await recorder.stop(MAX_RECORD_SECONDS)
+            } catch (error) {
+              if (!run.active) return
+              const code = error && error.code
+              if (code === 'mic-cancelled') return
+              finishRun(run, 'error', tt('msg.noAudio'))
+              return
+            }
+            if (!run.active) return
+
+            if (!clientContext?.remote?.speech) throw new Error('speech unavailable')
+            const result = await clientContext.remote.speech.transcribe({
+              audioBase64: audioBase64(wav),
+            }, signal)
+            if (!run.active) return
+            if (!result || result.ok !== true) {
+              const reason = result && result.error && result.error.message
+              finishRun(run, 'error', tt('msg.transcribeFailed') + (reason ? '：' + reason : ''))
+              return
+            }
+            const text = String(result.value && result.value.text ? result.value.text : '').trim()
+            if (!text) {
+              showPhase(run, 'listening')
+              await delay(150, signal)
+              continue
+            }
+            if ((draftRef.current || '').trim() !== '') {
+              finishRun(run, 'error', tt('msg.draftNotEmpty'))
+              return
+            }
+            if (inputPhaseRef.current !== 'plain') {
+              finishRun(run, 'error', tt('msg.busy'))
+              return
+            }
+
+            const baseline = lastAssistantIdRef.current || ''
+            showPhase(run, 'sending')
+            inputActions.setDraft(text)
+            inputActions.submit()
+            showPhase(run, 'waiting')
+            const reply = await awaitReply(run, baseline)
+            if (!run.active) return
+            if (reply === null) return
+            if (reply === 'pending') { finishRun(run, 'error', tt('msg.pending')); return }
+            if (reply === 'none') { finishRun(run, 'error', tt('msg.noReply')); return }
+
+            showPhase(run, 'speaking')
+            try {
+              await speakReply(run, reply)
+            } catch (error) {
+              if (!run.active) return
+              const reason = error && error.message
+              finishRun(run, 'error', tt('msg.readFailed') + (reason ? '：' + reason : ''))
+              return
+            }
+            if (!run.active) return
+            await delay(250, signal)
+          }
+        } catch (error) {
+          if (!run.active) return
+          const code = error && error.code
+          if (code === 'mic-permission') { finishRun(run, 'error', tt('msg.permission')); return }
+          if (code === 'mic-missing' || code === 'mic-unavailable') { finishRun(run, 'error', tt('msg.noMic')); return }
+          if (code === 'mic-cancelled') return
+          if (error && error.name === 'AbortError') return
+          finishRun(run, 'error', tt('msg.failed') + (error && error.message ? '：' + error.message : ''))
+        }
+      }
+
+      function beginConversation() {
+        if (runRef.current) return
+        if ((draftRef.current || '').trim() !== '') {
+          setStatus({ phase: 'error', detail: tt('msg.draftNotEmpty') })
+          return
+        }
+        if (runningRef.current || inputPhaseRef.current !== 'plain') {
+          setStatus({ phase: 'error', detail: tt('msg.busy') })
+          return
+        }
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext
+        if (!AudioContextClass) {
+          setStatus({ phase: 'error', detail: tt('msg.audioUnsupported') })
+          return
+        }
+        let audioCtx
+        try {
+          audioCtx = new AudioContextClass()
+        } catch (error) {
+          setStatus({ phase: 'error', detail: tt('msg.audioUnsupported') })
+          return
+        }
+        try { if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {}) } catch (error) { /* ignore */ }
+        const run = { active: true, abort: new AbortController(), audioCtx, rec: null, player: null }
+        runRef.current = run
+        setStatus({ phase: 'starting', detail: '' })
+        void runConversation(run)
+      }
+
+      function stopConversation() {
+        const run = runRef.current
+        if (run) finishRun(run, 'idle', '')
+      }
+
+      function toggleFromUi() {
+        if (runRef.current) stopConversation()
+        else beginConversation()
+      }
+      toggleRef.current = toggleFromUi
+
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (shortcutCaptureActive) return
+          if (event.defaultPrevented || event.isComposing || event.repeat) return
+          if (runRef.current && event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            toggleRef.current()
+            return
+          }
+          const parsed = parseShortcut(shortcut)
+          if (!parsed.ok || !matchesEvent(event, parsed)) return
+          if (isEditableTarget(event.target)) {
+            const targetIsComposer = !!(event.target && event.target.isContentEditable)
+            const strongModifier = parsed.mods.ctrl || parsed.mods.alt || parsed.mods.meta
+            if (!strongModifier) {
+              if (!targetIsComposer) return
+              if ((draftRef.current || '').trim() !== '') return
+            }
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          toggleRef.current()
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return () => window.removeEventListener('keydown', onKeyDown, true)
+      }, [shortcut])
+
+      const active = status.phase !== 'idle' && status.phase !== 'error'
+      const phaseKey = status.phase === 'error' ? 'phase.error' : 'phase.' + status.phase
+      const dotColor = status.phase === 'error'
+        ? 'var(--dsw-alias-state-error-primary)'
+        : 'var(--dsw-alias-state-business-primary)'
+
+      return h('div', { style: S.dock, 'data-voice-chat-phase': status.phase },
+        h('button', {
+          type: 'button', style: S.button, onClick: toggleFromUi, title: tt('dock.hint'),
+          'aria-label': tt('dock.hint'), 'aria-pressed': active,
+        }, tt(active ? 'dock.stop' : 'dock.launch')),
+        active
+          ? h('div', { role: 'status', 'aria-live': 'polite', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+              h('span', { style: Object.assign({}, S.dot, { background: dotColor }), 'aria-hidden': true }),
+              h('span', null, tt(phaseKey)),
+              h('span', { style: S.hint },
+                tt('dock.hintSwitchPrefix') + ' ',
+                h('kbd', { style: S.kbd }, shortcut),
+                ' ' + tt('dock.hintSwitchSuffix')),
+            )
+          : h('span', { style: S.hint },
+              h('kbd', { style: S.kbd }, shortcut), ' ' + tt('dock.idleHint')),
+        status.phase === 'error'
+          ? h('span', { role: 'alert', style: S.error }, status.detail || tt('phase.error'))
+          : null,
+      )
+    }
+
+    function VoiceChatSettings(props) {
+      const { t } = props
+      const tt = (key) => {
+        try {
+          const value = typeof t === 'function' ? t(key) : undefined
+          return value || zh[key] || key
+        } catch (error) { return zh[key] || key }
+      }
+      const saved = useShortcutValue()
+      const [draft, setDraft] = useState(saved)
+      const [recording, setRecording] = useState(false)
+      const [savedNotice, setSavedNotice] = useState(false)
+      const [error, setError] = useState('')
+
+      useEffect(() => { setDraft(saved) }, [saved])
+
+      useEffect(() => {
+        if (!recording) return undefined
+        shortcutCaptureActive = true
+        const onKeyDown = (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.key === 'Escape') { setRecording(false); return }
+          if (event.repeat) return
+          if (MODIFIER_KEYS.has(event.key)) return
+          const combo = comboTextFromEvent(event)
+          if (!combo) return
+          setDraft(combo)
+          setError('')
+          setSavedNotice(false)
+          setRecording(false)
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return () => {
+          window.removeEventListener('keydown', onKeyDown, true)
+          shortcutCaptureActive = false
+        }
+      }, [recording])
+
+      const save = () => {
+        const result = saveShortcut(draft)
+        if (!result.ok) { setError(tt('settings.invalid')); setSavedNotice(false); return }
+        setDraft(result.text)
+        setError('')
+        setSavedNotice(true)
+      }
+      const reset = () => {
+        saveShortcut(DEFAULT_SHORTCUT)
+        setDraft(DEFAULT_SHORTCUT)
+        setError('')
+        setSavedNotice(true)
+      }
+
+      return h('div', { style: S.settings },
+        h('div', { style: { fontWeight: 600, fontSize: '14px' } }, tt('settings.title')),
+        h('p', { style: { margin: 0, color: 'var(--dsw-alias-label-secondary)' } }, tt('settings.desc')),
+        h('div', { style: S.settingsRow },
+          h('label', { htmlFor: 'minimax-voice-chat-shortcut', style: { color: 'var(--dsw-alias-label-secondary)' } }, tt('settings.shortcut')),
+          h('input', {
+            id: 'minimax-voice-chat-shortcut', style: S.input, type: 'text', value: draft, spellCheck: false,
+            'aria-label': tt('settings.shortcut'), onChange: (event) => { setDraft(event.target.value); setError(''); setSavedNotice(false) },
+          }),
+          h('button', { type: 'button', style: S.button, onClick: save }, tt('settings.save')),
+          h('button', { type: 'button', style: S.button, onClick: () => { setRecording(true); setError(''); setSavedNotice(false) } },
+            tt(recording ? 'settings.recording' : 'settings.record')),
+          h('button', { type: 'button', style: S.button, onClick: reset }, tt('settings.reset')),
+        ),
+        error ? h('div', { role: 'alert', style: S.error }, error) : null,
+        savedNotice ? h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-business-primary)' } }, tt('settings.saved') + '：' + saved) : null,
+        h('div', { style: S.settingsNote }, tt('settings.defaultHint') + ' ' + tt('settings.appOnly')),
+      )
+    }
+
+    let clientContext = null
+
+    function apply(ctx) {
+      clientContext = ctx
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }))
+      // This slot is rendered both by the blank New Session hero composer and by
+      // the regular composer, so the shortcut and button exist in a fresh chat.
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock', id: 'minimax-voice-chat', order: 30, locale: NS,
+      }, VoiceChatDock))
+      ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+        name: 'plugins.bundle.config', key: '@local/dsh-minimax-voice-chat', locale: NS,
+      }, VoiceChatSettings))
+    }
+
+    return { inject: ['slots', 'locale', 'remote', 'remote.speech', 'remote.readAloud'], apply }
+  },
+})

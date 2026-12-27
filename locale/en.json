@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MiniMax continuous voice chat",
+    "description": "Start continuous voice chat with a shortcut: it records automatically, sends after a pause, reads the finished reply through the configured Read aloud provider (currently MiniMax 少女), and resumes listening when playback ends. The default shortcut is Shift+Z; record or type another combination in this plugin's Shortcut settings. It reuses the configured DSH speech recognition and read-aloud providers, whose billing rules apply."
+  }
+}

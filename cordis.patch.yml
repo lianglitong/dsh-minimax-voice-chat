@@ -1,5 +1,5 @@
 # Continuous voice conversation controller; the Host half has no runtime work.
 - insert:
     - id: minimax-voice-chat
-      name: '@local/dsh-minimax-voice-chat'
+      name: 'dsh-minimax-voice-chat'
       config: {}

@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-minimax-voice-chat',
+  id: 'dsh-minimax-voice-chat',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1610,7 +1610,7 @@ window.__ModuleLoader__.load({
         name: 'conversation.input.dock', id: 'minimax-voice-chat', order: 30, locale: NS,
       }, VoiceChatDock))
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-        name: 'plugins.bundle.config', key: '@local/dsh-minimax-voice-chat', locale: NS,
+        name: 'plugins.bundle.config', key: 'dsh-minimax-voice-chat', locale: NS,
       }, VoiceChatSettings))
     }
 

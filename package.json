@@ -1,9 +1,29 @@
 {
-  "name": "@local/dsh-minimax-voice-chat",
+  "name": "dsh-minimax-voice-chat",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
   "description": "Continuous voice conversation for DeepSeek Harness with a configurable shortcut, using the configured speech recognition and read-aloud providers.",
+  "license": "MIT",
+  "author": "lianglitong",
+  "homepage": "https://github.com/lianglitong/dsh-minimax-voice-chat#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lianglitong/dsh-minimax-voice-chat.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lianglitong/dsh-minimax-voice-chat/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "minimax",
+    "voice",
+    "voice-chat",
+    "speech"
+  ],
+  "engines": {
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,7 +37,9 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "docs"
+    "docs",
+    "screenshots.json",
+    "assets"
   ],
   "dsh": {
     "bundle": {
